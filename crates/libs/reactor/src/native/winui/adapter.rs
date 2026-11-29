@@ -574,20 +574,38 @@ impl WinUiAdapter {
                     Err(error) => completion.call(Err(integration_error(error))),
                 }
             }
-            ImperativeRequest::ScrollTreeNodeIntoView { object, text } => {
+            ImperativeRequest::ScrollTreeNodeIntoView {
+                object,
+                text,
+                completion,
+            } => {
+                let Some(Handle::TreeView(tree)) = self.handles.get(&object) else {
+                    completion.call(Err(IntegrationError::Unavailable));
+                    return Ok(());
+                };
                 let node = self.handles.values().find_map(|handle| match handle {
                     Handle::TreeNode(node) if node.text == *text => Some(node.value.clone()),
                     _ => None,
                 });
-                if let (Some(Handle::TreeView(tree)), Some(node)) =
-                    (self.handles.get(&object), node)
-                {
-                    let scroll = PendingTreeScroll {
-                        offset: None,
-                        node: Some(node.clone()),
-                    };
-                    if !scroll_tree(&tree.value, scroll)? {
-                        tree.pending_scroll.borrow_mut().node = Some(node);
+                let Some(node) = node else {
+                    // No such node: nothing is brought into view.
+                    completion.call(Ok(false));
+                    return Ok(());
+                };
+                let scroll = PendingTreeScroll {
+                    offset: None,
+                    node: Some((node, completion)),
+                };
+                match scroll_tree(&tree.value, &scroll) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        if let Some((node, completion)) = scroll.node {
+                            tree.pending_scroll.borrow_mut().set_node(node, completion);
+                        }
+                    }
+                    Err(error) => {
+                        scroll.report_node(Err(IntegrationError::Unavailable));
+                        return Err(error);
                     }
                 }
             }
@@ -597,7 +615,7 @@ impl WinUiAdapter {
                         offset: Some(offset),
                         node: None,
                     };
-                    if !scroll_tree(&tree.value, scroll)? {
+                    if !scroll_tree(&tree.value, &scroll)? {
                         tree.pending_scroll.borrow_mut().offset = Some(offset);
                     }
                 }

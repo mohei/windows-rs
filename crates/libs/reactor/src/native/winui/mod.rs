@@ -49,32 +49,107 @@ struct NativeTreeView {
     _loaded: windows_core::EventRevoker,
 }
 
+/// Hears whether a node brought into view (`ScrollTreeNodeIntoView`) ended up in view.
+type TreeRevealCompletion = Callback<Result<bool, IntegrationError>>;
+
 /// A `TreeView` scroll asked for before the tree loaded (`ScrollTreeTo`, `ScrollTreeNodeIntoView`).
 #[derive(Default)]
 struct PendingTreeScroll {
     offset: Option<f64>,
-    node: Option<native::TreeViewNode>,
+    node: Option<(native::TreeViewNode, TreeRevealCompletion)>,
 }
 
-/// Carries out a `TreeView`'s scrolls: an offset first, then a node into view.
-fn scroll_tree(tree: &native::TreeView, scroll: PendingTreeScroll) -> Result<bool, WinUiError> {
+impl PendingTreeScroll {
+    /// Makes `node` the one to bring into view; the one it replaces is reported not in view.
+    fn set_node(&mut self, node: native::TreeViewNode, completion: TreeRevealCompletion) {
+        if let Some((_, replaced)) = self.node.replace((node, completion)) {
+            replaced.call(Ok(false));
+        }
+    }
+
+    /// Reports the node to bring into view, if any, with `result`, without scrolling to it.
+    fn report_node(self, result: Result<bool, IntegrationError>) {
+        if let Some((_, completion)) = self.node {
+            completion.call(result);
+        }
+    }
+}
+
+/// Carries out a `TreeView`'s scrolls: an offset first, then a node into view. `false` when the
+/// tree's template isn't applied yet, so nothing was scrolled. A node brought into view is
+/// reported once the layout pass after the scroll has run (see `report_node_in_view`).
+fn scroll_tree(tree: &native::TreeView, scroll: &PendingTreeScroll) -> Result<bool, WinUiError> {
     tree.cast::<native::IUIElement>()?.UpdateLayout()?;
     let root = tree.cast::<native::DependencyObject>()?;
+    let (Some(viewer), Some(list)) = (
+        find_descendant::<native::IScrollViewer>(&root),
+        find_descendant::<native::IListViewBase>(&root),
+    ) else {
+        return Ok(false);
+    };
     if let Some(offset) = scroll.offset {
-        let Some(viewer) = find_descendant::<native::IScrollViewer>(&root) else {
-            return Ok(false);
-        };
         viewer.ChangeViewWithOptionalAnimation(None, Some(offset), None, true)?;
         // Settle the new offset before a node is brought into view from it.
         tree.cast::<native::IUIElement>()?.UpdateLayout()?;
     }
-    if let Some(node) = scroll.node {
-        let Some(list) = find_descendant::<native::IListViewBase>(&root) else {
-            return Ok(false);
-        };
+    if let Some((node, completion)) = &scroll.node {
         list.ScrollIntoView(&node.cast::<IInspectable>()?)?;
+        report_node_in_view(tree, node, completion);
     }
     Ok(true)
+}
+
+/// Tells `completion` whether `node`'s row is in view once the dispatcher has run the layout
+/// pass the scroll queued: `ScrollIntoView` only starts the move, and a list that isn't laid out
+/// (a hidden pane) or whose rows are taller than estimated stops short of the node.
+fn report_node_in_view(
+    tree: &native::TreeView,
+    node: &native::TreeViewNode,
+    completion: &TreeRevealCompletion,
+) {
+    let (queued_tree, queued_node, queued_completion) =
+        (tree.clone(), node.clone(), completion.clone());
+    let queued = native::DispatcherQueue::GetForCurrentThread().and_then(|queue| {
+        queue.TryEnqueueWithPriority(
+            native::DispatcherQueuePriority::Low,
+            &native::DispatcherQueueHandler::new(move || {
+                queued_completion
+                    .call(node_in_view(&queued_tree, &queued_node).map_err(integration_error));
+            }),
+        )
+    });
+    match queued {
+        Ok(true) => {}
+        Ok(false) => completion.call(Err(IntegrationError::Unavailable)),
+        Err(error) => completion.call(Err(integration_error(error))),
+    }
+}
+
+/// Whether `node`'s row lies wholly within `tree`'s viewport. A row that isn't realized (scrolled
+/// far away, or under a collapsed parent) or that has no size (the tree isn't laid out) is not.
+fn node_in_view(
+    tree: &native::TreeView,
+    node: &native::TreeViewNode,
+) -> windows_core::Result<bool> {
+    let root = tree.cast::<native::DependencyObject>()?;
+    let Some(viewer) = find_descendant::<native::ScrollViewer>(&root) else {
+        return Ok(false);
+    };
+    let Ok(container) = tree.cast::<native::ITreeView2>()?.ContainerFromNode(node) else {
+        return Ok(false);
+    };
+    let viewport = viewer.cast::<native::IScrollViewer>()?.ViewportHeight()?;
+    let height = container
+        .cast::<native::IFrameworkElement>()?
+        .ActualHeight()?;
+    let top = container
+        .cast::<native::IUIElement>()?
+        .TransformToVisual(&viewer.cast::<native::UIElement>()?)?
+        .TransformPoint(native::Point { x: 0.0, y: 0.0 })?
+        .y;
+    // Half a pixel of slack: the row's edges are layout-rounded.
+    let top = f64::from(top);
+    Ok(viewport > 0.0 && height > 0.0 && top >= -0.5 && top + height <= viewport + 0.5)
 }
 
 struct NativeTreeNode {

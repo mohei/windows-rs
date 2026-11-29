@@ -506,7 +506,7 @@ fn tree_view_reference_queues_scroll_requests_after_its_nodes() {
         .imperatives()
         .iter()
         .filter_map(|request| match request {
-            ImperativeRequest::ScrollTreeNodeIntoView { object, text } => {
+            ImperativeRequest::ScrollTreeNodeIntoView { object, text, .. } => {
                 Some((*object, format!("into view {text}")))
             }
             ImperativeRequest::ScrollTreeTo { object, offset } => {
@@ -522,4 +522,39 @@ fn tree_view_reference_queues_scroll_requests_after_its_nodes() {
             (tree, "to 24".to_string())
         ]
     );
+}
+
+#[test]
+fn tree_view_reference_reports_whether_a_node_came_into_view() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let reference = ElementRef::<TreeView>::new();
+    let results = Rc::new(RefCell::new(Vec::new()));
+    let mut runtime = Runtime::new(HoldingImperativeAdapter {
+        inner: RecordingAdapter::default(),
+        commands: Rc::clone(&commands),
+    });
+    runtime.update(
+        TreeView::new()
+            .element_ref(&reference)
+            .nodes([TreeNode::new("a", "A")]),
+    );
+    let callback_results = Rc::clone(&results);
+    assert!(
+        reference.request_scroll_node_into_view_result("A", move |result| {
+            callback_results.borrow_mut().push(result);
+        })
+    );
+    runtime.dispatch_native_events();
+
+    let ImperativeRequest::ScrollTreeNodeIntoView {
+        text, completion, ..
+    } = commands.borrow_mut().remove(0)
+    else {
+        panic!("expected a scroll-into-view request");
+    };
+    assert_eq!(&*text, "A");
+    completion.call(Ok(false));
+    completion.call(Ok(true));
+
+    assert_eq!(results.borrow().as_slice(), [Ok(false), Ok(true)]);
 }

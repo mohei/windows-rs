@@ -269,8 +269,28 @@ impl ElementRef<TreeView> {
     /// pending update is applied, so a node declared in the same update is found.
     #[must_use]
     pub fn request_scroll_node_into_view(&self, text: impl Into<Rc<str>>) -> bool {
+        self.request_scroll_node_into_view_result(text, |_| {})
+    }
+
+    /// Like `request_scroll_node_into_view`, and reports whether the node's row ended up wholly
+    /// in the tree's viewport once the layout after the scroll has run: `Ok(false)` when it did
+    /// not — no node has `text`, the tree isn't laid out (hidden), or the scroll stopped short —
+    /// so the caller can ask again. A scroll asked for before the tree loaded is reported once it
+    /// loads, and one replaced by a later request before then is reported `Ok(false)`.
+    #[must_use]
+    pub fn request_scroll_node_into_view_result(
+        &self,
+        text: impl Into<Rc<str>>,
+        completion: impl Fn(Result<bool, IntegrationError>) + 'static,
+    ) -> bool {
         let text = text.into();
-        self.enqueue(move |object, _, _| ImperativeRequest::ScrollTreeNodeIntoView { object, text })
+        self.enqueue(
+            move |object, binding, target| ImperativeRequest::ScrollTreeNodeIntoView {
+                object,
+                text,
+                completion: current_completion(target, binding, completion),
+            },
+        )
     }
 
     /// Scrolls the tree to `offset` DIPs from its top, as `on_view_changed` last reported it.
@@ -806,6 +826,7 @@ pub enum ImperativeRequest {
     ScrollTreeNodeIntoView {
         object: ObjectId,
         text: Rc<str>,
+        completion: Callback<Result<bool, IntegrationError>>,
     },
     /// Scrolls a `TreeView` to `offset` DIPs from its top, once its nodes are laid out.
     ScrollTreeTo {
@@ -846,6 +867,9 @@ impl ImperativeRequest {
                 completion.call(Err(IntegrationError::Unavailable));
             }
             Self::InitializeWebView2 { completion, .. } => {
+                completion.call(Err(IntegrationError::Unavailable));
+            }
+            Self::ScrollTreeNodeIntoView { completion, .. } => {
                 completion.call(Err(IntegrationError::Unavailable));
             }
 

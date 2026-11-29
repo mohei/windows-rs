@@ -174,11 +174,16 @@ impl WinUiAdapter {
                                 // later load (a pane shown again).
                                 let carry_out_pending = || {
                                     let pending = std::mem::take(&mut *scroll_pending.borrow_mut());
-                                    if let Some(tree) = sender
+                                    let scrolled = sender
                                         .as_ref()
                                         .and_then(|sender| sender.cast::<native::TreeView>().ok())
-                                    {
-                                        let _ = scroll_tree(&tree, pending);
+                                        .is_some_and(|tree| {
+                                            matches!(scroll_tree(&tree, &pending), Ok(true))
+                                        });
+                                    // A node that could not be brought into view is reported, so
+                                    // its caller can ask again.
+                                    if !scrolled {
+                                        pending.report_node(Ok(false));
                                     }
                                 };
                                 if scroll_slot.borrow().is_some() {
