@@ -592,30 +592,25 @@ impl WinUiAdapter {
                     completion.call(Ok(false));
                     return Ok(());
                 };
-                let scroll = PendingTreeScroll {
+                let mut scroll = PendingTreeScroll {
                     offset: None,
                     node: Some((node, completion)),
                 };
-                match scroll_tree(&tree.value, &scroll) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        if let Some((node, completion)) = scroll.node {
-                            tree.pending_scroll.borrow_mut().set_node(node, completion);
-                        }
-                    }
-                    Err(error) => {
-                        scroll.report_node(Err(IntegrationError::Unavailable));
-                        return Err(error);
-                    }
+                // Not loaded yet: the node waits for `Loaded`. A failed scroll drops `scroll`,
+                // which reports the node.
+                if !scroll_tree(&tree.value, &mut scroll)?
+                    && let Some((node, completion)) = scroll.node.take()
+                {
+                    tree.pending_scroll.borrow_mut().set_node(node, completion);
                 }
             }
             ImperativeRequest::ScrollTreeTo { object, offset } => {
                 if let Some(Handle::TreeView(tree)) = self.handles.get(&object) {
-                    let scroll = PendingTreeScroll {
+                    let mut scroll = PendingTreeScroll {
                         offset: Some(offset),
                         node: None,
                     };
-                    if !scroll_tree(&tree.value, &scroll)? {
+                    if !scroll_tree(&tree.value, &mut scroll)? {
                         tree.pending_scroll.borrow_mut().offset = Some(offset);
                     }
                 }

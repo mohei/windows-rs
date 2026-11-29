@@ -66,35 +66,45 @@ impl PendingTreeScroll {
             replaced.call(Ok(false));
         }
     }
+}
 
-    /// Reports the node to bring into view, if any, with `result`, without scrolling to it.
-    fn report_node(self, result: Result<bool, IntegrationError>) {
-        if let Some((_, completion)) = self.node {
-            completion.call(result);
+impl Drop for PendingTreeScroll {
+    /// A node never brought into view — the tree went away while it waited to load, or the
+    /// scroll failed — is reported, so whoever asked doesn't wait for a report forever.
+    fn drop(&mut self) {
+        if let Some((_, completion)) = self.node.take() {
+            completion.call(Err(IntegrationError::Unavailable));
         }
     }
 }
 
 /// Carries out a `TreeView`'s scrolls: an offset first, then a node into view. `false` when the
-/// tree's template isn't applied yet, so nothing was scrolled. A node brought into view is
-/// reported once the layout pass after the scroll has run (see `report_node_in_view`).
-fn scroll_tree(tree: &native::TreeView, scroll: &PendingTreeScroll) -> Result<bool, WinUiError> {
+/// tree's template isn't applied yet, so nothing was scrolled and `scroll` keeps what is left.
+/// A node brought into view is taken out of `scroll` and reported once the layout pass after
+/// the scroll has run (see `report_node_in_view`).
+fn scroll_tree(
+    tree: &native::TreeView,
+    scroll: &mut PendingTreeScroll,
+) -> Result<bool, WinUiError> {
     tree.cast::<native::IUIElement>()?.UpdateLayout()?;
     let root = tree.cast::<native::DependencyObject>()?;
-    let (Some(viewer), Some(list)) = (
-        find_descendant::<native::IScrollViewer>(&root),
-        find_descendant::<native::IListViewBase>(&root),
-    ) else {
-        return Ok(false);
-    };
     if let Some(offset) = scroll.offset {
+        let Some(viewer) = find_descendant::<native::IScrollViewer>(&root) else {
+            return Ok(false);
+        };
         viewer.ChangeViewWithOptionalAnimation(None, Some(offset), None, true)?;
+        scroll.offset = None;
         // Settle the new offset before a node is brought into view from it.
         tree.cast::<native::IUIElement>()?.UpdateLayout()?;
     }
-    if let Some((node, completion)) = &scroll.node {
+    if let Some((node, _)) = &scroll.node {
+        let Some(list) = find_descendant::<native::IListViewBase>(&root) else {
+            return Ok(false);
+        };
         list.ScrollIntoView(&node.cast::<IInspectable>()?)?;
-        report_node_in_view(tree, node, completion);
+        if let Some((node, completion)) = scroll.node.take() {
+            report_node_in_view(tree, &node, &completion);
+        }
     }
     Ok(true)
 }
